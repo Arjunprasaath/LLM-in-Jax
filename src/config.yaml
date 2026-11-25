@@ -1,5 +1,5 @@
 model_training_1:
-  version: "R1a"
+  version: "R3b_RoPE_RMSNorm"
   init_seed: 1
   data_seed: 120
   grad_accum: 4
@@ -9,9 +9,9 @@ model_training_1:
   max_steps: 16000
   training_interval: 100
   checkpoint_interval: 4000
-  eval_interval: 500
-  lighteval_interval: 2000
-  lr: 3e-4
+  eval_interval: 1000
+  lighteval_interval: 4000
+  lr: 4e-3
   batch_size: 64
   vocab_size: 32000
   num_heads: 8

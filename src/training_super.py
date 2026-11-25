@@ -50,7 +50,7 @@ from lighteval.logging.evaluation_tracker import EvaluationTracker
 from lighteval.models.custom.custom_model import CustomModelConfig
 from lighteval.pipeline import Pipeline, PipelineParameters, ParallelismManager
 
-from model.gpt import GPT, GPT_v2_1
+from model.gpt import GPT, GPT_v2_1, GPT_v2_2_RoPE, GPT_v2_3_RoPE_RMSNorm, GPT_v2_4_RoPE_RMSNorm_SwiGLU
 from utils.scheduler import warmup_stable_decay_scheduler
 
 ROOT = Path(__file__).resolve().parent.parent   # repo root
@@ -165,10 +165,13 @@ test_pipeline_math = (
     .batch(batch_size = batch_size, drop_remainder = True)
 )
 
-# initializing model,  optimizer adn metrics
+# initializing  model,  optimizer adn metrics
 print(f'Loading models, optimizer and metrics ...')
-model_1 = GPT_v2_1(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs_1)
-print(nnx.tabulate(model_1, jnp.ones((1, maxlen), dtype = jnp.int32)))
+model_1 = GPT_v2_3_RoPE_RMSNorm(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs_1)
+
+# print model size
+num_params = sum(x.size for x in jax.tree.leaves(nnx.state(model_1, nnx.Param)))
+print(f"Parameters: {num_params:,} ({num_params / 1e6:.2f}M)")
 
 # LR scheduler
 scheduler = warmup_stable_decay_scheduler(
@@ -393,6 +396,7 @@ for batch in train_iterator:
         lighteval_pipeline.evaluation_tracker.metrics_logger.metric_aggregated.clear()
         if hasattr(lighteval_pipeline.evaluation_tracker, "details_logger"):
             lighteval_pipeline.evaluation_tracker.details_logger.details.clear()
+        lighteval_pipeline.final_dict = None
         lighteval_pipeline.evaluate()
 
         for task, scores in lighteval_pipeline.get_results()["results"].items():
