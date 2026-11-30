@@ -50,8 +50,9 @@ from lighteval.logging.evaluation_tracker import EvaluationTracker
 from lighteval.models.custom.custom_model import CustomModelConfig
 from lighteval.pipeline import Pipeline, PipelineParameters, ParallelismManager
 
-from model.gpt import GPT, GPT_v2_1, GPT_v2_2_RoPE, GPT_v2_3_RoPE_RMSNorm, GPT_v2_4_RoPE_RMSNorm_SwiGLU
+from model.gpt import GPT, GPT_v2_1, GPT_v2_2_RoPE, GPT_v2_3_RoPE_RMSNorm, GPT_v2_4_RoPE_RMSNorm_SwiGLU, GPT_v2_5_RoPE_RMSNorm_SwiGLU_Tied, GPT_v2_6_RoPE_RMSNorm_SwiGLU_QKNorm
 from utils.scheduler import warmup_stable_decay_scheduler
+from utils.optimizer import muon_dims
 
 ROOT = Path(__file__).resolve().parent.parent   # repo root
 # hyperparemeters
@@ -167,11 +168,13 @@ test_pipeline_math = (
 
 # initializing  model,  optimizer adn metrics
 print(f'Loading models, optimizer and metrics ...')
-model_1 = GPT_v2_3_RoPE_RMSNorm(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs_1)
+model_1 = GPT_v2_6_RoPE_RMSNorm_SwiGLU_QKNorm(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs_1)
 
 # print model size
 num_params = sum(x.size for x in jax.tree.leaves(nnx.state(model_1, nnx.Param)))
 print(f"Parameters: {num_params:,} ({num_params / 1e6:.2f}M)")
+dims = jax.tree.leaves(muon_dims(nnx.state(model_1, nnx.Param)), is_leaf = lambda x: x is None or isinstance(x, optax.contrib.MuonDimensionNumbers))
+print(f"Muon params: {sum(d is not None for d in dims)}, AdamW params: {sum(d is None for d in dims)}")
 
 # LR scheduler
 scheduler = warmup_stable_decay_scheduler(
@@ -184,18 +187,35 @@ scheduler = warmup_stable_decay_scheduler(
     decay_type = "linear",
 )
 
+# optimizer_1 = nnx.Optimizer(
+#     model_1, 
+#     optax.MultiSteps(
+#         optax.chain(
+#             optax.clip_by_global_norm(1.0),
+#             optax.adamw(scheduler),
+#             ),
+#         every_k_schedule = grad_accum
+#     ),
+#     wrt = nnx.Param,
+# )
+
 optimizer_1 = nnx.Optimizer(
     model_1, 
     optax.MultiSteps(
         optax.chain(
             optax.clip_by_global_norm(1.0),
-            optax.adamw(scheduler),
+            optax.contrib.muon(
+                learning_rate = scheduler,
+                consistent_rms = 0.2,
+                weight_decay = 1e-4,
+                adam_weight_decay = 1e-4,
+                muon_weight_dimension_numbers = muon_dims,
             ),
+        ),
         every_k_schedule = grad_accum
     ),
     wrt = nnx.Param,
 )
-
 # Check for existing checkpoint and restore model, optimizer, and iterator state
 step = 0
 checkpointer = orbax.PyTreeCheckpointer()

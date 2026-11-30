@@ -1,5 +1,5 @@
 model_training_1:
-  version: "R3b_RoPE_RMSNorm"
+  version: "R3g_RoPE_RMSNorm_SwiGLU_QKNorm_Muon_lr1e-3"
   init_seed: 1
   data_seed: 120
   grad_accum: 4
@@ -11,12 +11,12 @@ model_training_1:
   checkpoint_interval: 4000
   eval_interval: 1000
   lighteval_interval: 4000
-  lr: 4e-3
+  lr: 1e-3
   batch_size: 64
   vocab_size: 32000
   num_heads: 8
   num_transformer_blocks: 16
   maxlen: 1024
   embed_dim: 512
-  d_ff: 2048
+  d_ff: 1376 # Cause of SwiGLU
   resume: false
