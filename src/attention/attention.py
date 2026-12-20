@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import flax.nnx as nnx
 
-from mlp.MoE import MoE_v2
+from mlp.MoE import MoE_v2, MoE_v3
 
 def cudnn_causal_attention(query, key, value, **kwargs):
     rope = kwargs.pop("rope", None)
@@ -221,7 +221,8 @@ class MoERoPE(nnx.Module):
         self.dropout1 = nnx.Dropout(rate = rate, rngs = rngs)
         self.rms_norm1 =  nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
         if use_moe:
-            self.ffn = MoE_v2(embed_dim = embed_dim, expert_d_ff = expert_d_ff, num_experts = num_experts, top_k = top_k, routed_scaling_factor = routed_scaling_factor, rngs = rngs, dtype = dtype, param_dtype = param_dtype)
+            # self.ffn = MoE_v2(embed_dim = embed_dim, expert_d_ff = expert_d_ff, num_experts = num_experts, top_k = top_k, routed_scaling_factor = routed_scaling_factor, rngs = rngs, dtype = dtype, param_dtype = param_dtype)
+            self.ffn = MoE_v3(embed_dim = embed_dim, expert_d_ff = expert_d_ff, num_experts = num_experts, top_k = top_k, routed_scaling_factor = routed_scaling_factor, rngs = rngs, dtype = dtype, param_dtype = param_dtype) # MoE with sparse routing
         else:
             self.ffn = nnx.Sequential(
                 SwiGLU(embed_dim = embed_dim, d_ff = d_ff, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype),

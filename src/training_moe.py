@@ -32,10 +32,11 @@ from lighteval.logging.evaluation_tracker import EvaluationTracker
 from lighteval.models.custom.custom_model import CustomModelConfig
 from lighteval.pipeline import Pipeline, PipelineParameters, ParallelismManager
 
-from mlp.MoE import MoE_v2
-from model.gpt import GPT, GPT_v2_1, GPT_v2_2_RoPE, GPT_v2_3_RoPE_RMSNorm, GPT_v2_4_RoPE_RMSNorm_SwiGLU, GPT_v2_5_RoPE_RMSNorm_SwiGLU_Tied, GPT_v2_6_RoPE_RMSNorm_SwiGLU_QKNorm, GPT_v2_7_RoPE_RMSNorm_SwiGLU_QKNorm, GPT_v2_8_MoE
-from utils.scheduler import warmup_stable_decay_scheduler
+from mlp.MoE import MoE_v2,  MoE_v3
 from utils.optimizer import muon_dims
+from utils.plotting import get_moe_loads, plot_moe_loads
+from utils.scheduler import warmup_stable_decay_scheduler
+from model.gpt import GPT, GPT_v2_1, GPT_v2_2_RoPE, GPT_v2_3_RoPE_RMSNorm, GPT_v2_4_RoPE_RMSNorm_SwiGLU, GPT_v2_5_RoPE_RMSNorm_SwiGLU_Tied, GPT_v2_6_RoPE_RMSNorm_SwiGLU_QKNorm, GPT_v2_7_RoPE_RMSNorm_SwiGLU_QKNorm, GPT_v2_8_MoE
 
 ROOT = Path(__file__).resolve().parent.parent   # repo root
 # hyperparemeters
@@ -257,7 +258,7 @@ prep_target_batch = jax.vmap(
 
 def update_moe_biases(model: GPT_v2_2_RoPE, bias_update_speed: float = 1e-3):
     for _, module in nnx.iter_modules(model):
-        if isinstance(module, MoE_v2):
+        if isinstance(module, MoE_v3):
             counts = module.expert_counts[...]
             avg_count = jnp.mean(counts)
             load_error = avg_count - counts
@@ -327,6 +328,10 @@ for batch in train_iterator:
         writer.add_scalar("train_1/lr", lr_now, step = step)
         loss_vs_tokens.append((int(total_tokens), loss_val))
 
+        for i, load in get_moe_loads(model_1).items():
+            writer.add_scalar(f"moe/layer_{i}_max_over_mean", float(load.max() * len(load)), step = step) # finds an overloaded expert
+            writer.add_scalar(f"moe/layer_{i}_min_over_mean", float(load.min() * len(load)), step = step) # finds a dead expert
+
         for metric, value in train_1_metrics.compute().items():
             metric_history[f"train_1_{metric}"].append(float(value))
         train_1_metrics.reset()
@@ -346,7 +351,13 @@ for batch in train_iterator:
                 eval_target = prep_target_batch(eval_input)
                 nats, n_bytes = eval_step(model_1, eval_1_metrics, eval_input, eval_target, token_bytes)
                 total_nats += float(nats); total_bytes += float(n_bytes)
-        
+
+            loads = get_moe_loads(model_1)
+            if loads:
+                fig = plot_moe_loads(loads, f"Expert load {name}, step {step + 1}")
+                fig_writer.add_figure(f"moe/{name}_expert_load", fig, global_step = step)
+                plt.close(fig)
+
             eval_bpb = total_nats / math.log(2) / total_bytes
             computed_eval_1 = eval_1_metrics.compute()
             

@@ -1,5 +1,5 @@
 model_training_1:
-  version: "R3m_MoE(sandwich)_RoPE_RMSNorm_SwiGLU_LearnedQKNorm_Muon_lr8e-3"
+  version: "R3n_MoE(sandwich)_sparse_RoPE_RMSNorm_SwiGLU_LearnedQKNorm_Muon_lr8e-3"
   init_seed: 1
   data_seed: 120
   grad_accum: 4
