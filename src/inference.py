@@ -40,7 +40,7 @@ start_prompt = ["<|startoftext|> once up on a time"]
 model = GPT(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs)
 
 # restore checkpoints
-checkpoint_path = Path(f"checkpoint_{batch_size}_{version}").resolve()
+checkpoint_path = (Path(__file__).resolve().parent / "checkpoints" / f"checkpoint_{batch_size}_{version}")
 checkpointer = orbax.PyTreeCheckpointer()
 abstract_state = nnx.state((model, nnx.Optimizer(model, optax.adam(lr), wrt=nnx.Param)))
 restored_state = checkpointer.restore(checkpoint_path, args=orbax.args.PyTreeRestore(item=abstract_state))

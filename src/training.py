@@ -86,7 +86,7 @@ model = GPT(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_bloc
 optimizer = nnx.Optimizer(model, optax.adam(lr), wrt = nnx.Param)
 metrics = nnx.MultiMetric(loss = nnx.metrics.Average("loss"), perplexity = nnx.metrics.Average("perplexity"))
 
-checkpoint_path = Path(f"checkpoint_{batch_size}_{version}").resolve()
+checkpoint_path = Path(__file__).resolve().parent / "checkpoints"/ f"checkpoint_{batch_size}_{version}"
 history_path = checkpoint_path / "metric_history.json"
 
 if history_path.exists():
@@ -149,6 +149,7 @@ for batch in dataloader:
 # saving the model, optimizer and train_loss metric
 checkpointer = orbax.PyTreeCheckpointer()
 state = nnx.state((model, optimizer))
+checkpoint_path.parent.mkdir(parents = True, exist_ok = True)
 checkpointer.save(checkpoint_path, args = orbax.args.PyTreeSave(state), force=True)
 
 with open(history_path, 'w') as f:
@@ -160,5 +161,3 @@ plt.title(f"Training loss checkpoint_{batch_size}_{version}")
 plt.xlabel("Steps % 100")
 plt.ylabel("Loss")
 plt.savefig(f"train_loss_checkpoint_{batch_size}_{version}.png")
-
-### CHECK WITH THE JAX NOTEBOOK

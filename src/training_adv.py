@@ -199,7 +199,7 @@ eval_1_metrics = nnx.MultiMetric(loss = nnx.metrics.Average("loss"), perplexity 
 # train_2_metrics = nnx.MultiMetric(loss = nnx.metrics.Average("loss"), perplexity = nnx.metrics.Average("perplexity"))
 # eval_2_metrics = nnx.MultiMetric(loss = nnx.metrics.Average("loss"), perplexity = nnx.metrics.Average("perplexity"))
 
-checkpoint_path_1 = Path(f"checkpoint_{batch_size}_{version}").resolve()
+checkpoint_path_1 = Path(__file__).resolve().parent / "checkpoints" / f"checkpoint_{batch_size}_{version}"
 # checkpoint_path_2 = Path(f"checkpoint_{batch_size}_{version_2}").resolve()
 
 history_path = checkpoint_path_1 / "metric_history.json"
@@ -386,6 +386,7 @@ fig_writer.close()
 # saving the model, optimizer and train_loss metric
 checkpointer = orbax.PyTreeCheckpointer()
 state = nnx.state((model_1, optimizer_1))
+checkpoint_path_1.parent.mkdir(parents = True, exist_ok = True)
 checkpointer.save(checkpoint_path_1, args = orbax.args.PyTreeSave(state), force=True)
 
 # checkpointer = orbax.PyTreeCheckpointer()

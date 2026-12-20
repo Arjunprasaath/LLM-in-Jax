@@ -155,7 +155,8 @@ optimizer = nnx.Optimizer(
 # Check for existing checkpoint and restore model, optimizer, and iterator state
 step = 0
 checkpointer = orbax.PyTreeCheckpointer()
-checkpoint_path = Path(f"checkpoint_{batch_size}_{version}").resolve()
+# checkpoint_path = Path(f"checkpoint_{batch_size}_{version}").resolve()
+checkpoint_path = Path(__file__).resolve().parent / "checkpoints" / f"checkpoint_{batch_size}_{version}"
 
 if resume:
     load_checkpoint_path = checkpoint_path
@@ -369,6 +370,7 @@ for batch in train_iterator:
     # checkpoint every inplace_checkpoint epochs or at the end of training
     if (step + 1) % checkpoint_interval == 0 or (step + 1) >= max_steps:
         state = nnx.state((model, optimizer))
+        checkpoint_path.parent.mkdir(parents = True, exist_ok = True)
         checkpointer.save(checkpoint_path, args = orbax.args.PyTreeSave(state), force = True)
 
         with open(checkpoint_path / "iterator_state.json", "w") as f:
