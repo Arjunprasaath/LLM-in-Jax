@@ -1,5 +1,38 @@
 model_training_1:
-  version: "R3g_RoPE_RMSNorm_SwiGLU_QKNorm_Muon_lr1e-3"
+  version: "R3m_MoE(sandwich)_RoPE_RMSNorm_SwiGLU_LearnedQKNorm_Muon_lr8e-3"
+  init_seed: 1
+  data_seed: 120
+  grad_accum: 4
+  warmup_micro_steps: 800
+  stable_micro_steps: 12000
+  decay_micro_steps: 3200
+  max_steps: 16000
+  training_interval: 100
+  eval_interval: 1000
+  checkpoint_interval: 4000
+  lighteval_interval: 4000
+  lr: 8e-3
+  batch_size: 64
+  vocab_size: 32000
+  num_heads: 8
+  num_transformer_blocks: 16
+  maxlen: 1024
+  embed_dim: 512
+  d_ff: 1376 # Cause of SwiGLU
+  resume: false
+
+MoE:
+  bias_update_speed: 1e-3
+  num_experts: 8
+  top_k: 2
+  routed_scaling_factor: 1
+  layout: "sandwich"
+  first_k_dense: 4
+  moe_every: 2
+  expert_d_ff: 1024
+
+HNet:
+  version: "R4d_HNet_v2_RoPE_RMSNorm_SwiGLU_QKNorm_Muon_lr4e-3"
   init_seed: 1
   data_seed: 120
   grad_accum: 4
@@ -11,12 +44,19 @@ model_training_1:
   checkpoint_interval: 4000
   eval_interval: 1000
   lighteval_interval: 4000
-  lr: 1e-3
+  lr: 4e-3
   batch_size: 64
-  vocab_size: 32000
-  num_heads: 8
-  num_transformer_blocks: 16
-  maxlen: 1024
-  embed_dim: 512
-  d_ff: 1376 # Cause of SwiGLU
-  resume: false
+  vocab_size: 258
+  maxlen: 4096
+  outer_dim: 512
+  outer_heads: 8
+  outer_d_ff: 1408 # (8/3 * 256 for SwiGLU) + divisible by 64
+  main_dim: 512
+  main_heads: 8
+  main_d_ff: 1408 # (8/3 * 512 for SwiGLU) + divisible by 64
+  num_encoder_blocks: 3
+  num_main_blocks: 12
+  num_decoder_blocks: 3
+  compression_ratio: 6
+  ratio_loss_weight: 0.1
+  resume: true

@@ -219,7 +219,8 @@ __marimo__/
 
 # model wights
 *checkpoint*/
-*data/
+*data*/
+
 
 # datasets 
 *datasets/
@@ -227,6 +228,7 @@ __marimo__/
 # logs
 *logs/
 *old_runs/
+*logs_backup/
 
 # Data bins
 *data_bin/

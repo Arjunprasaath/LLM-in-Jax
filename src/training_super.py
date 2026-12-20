@@ -50,7 +50,7 @@ from lighteval.logging.evaluation_tracker import EvaluationTracker
 from lighteval.models.custom.custom_model import CustomModelConfig
 from lighteval.pipeline import Pipeline, PipelineParameters, ParallelismManager
 
-from model.gpt import GPT, GPT_v2_1, GPT_v2_2_RoPE, GPT_v2_3_RoPE_RMSNorm, GPT_v2_4_RoPE_RMSNorm_SwiGLU, GPT_v2_5_RoPE_RMSNorm_SwiGLU_Tied, GPT_v2_6_RoPE_RMSNorm_SwiGLU_QKNorm
+from model.gpt import GPT, GPT_v2_1, GPT_v2_2_RoPE, GPT_v2_3_RoPE_RMSNorm, GPT_v2_4_RoPE_RMSNorm_SwiGLU, GPT_v2_5_RoPE_RMSNorm_SwiGLU_Tied, GPT_v2_6_RoPE_RMSNorm_SwiGLU_QKNorm, GPT_v2_7_RoPE_RMSNorm_SwiGLU_QKNorm
 from utils.scheduler import warmup_stable_decay_scheduler
 from utils.optimizer import muon_dims
 
@@ -59,7 +59,7 @@ ROOT = Path(__file__).resolve().parent.parent   # repo root
 with open(Path(__file__).resolve().parent / "config.yaml", 'r') as f:
     config = yaml.safe_load(f)
 
-# model 1 configs
+# model configs
 vocab_size = config["model_training_1"]["vocab_size"]
 embed_dim = config["model_training_1"]["embed_dim"]
 maxlen = config["model_training_1"]["maxlen"]
@@ -168,7 +168,7 @@ test_pipeline_math = (
 
 # initializing  model,  optimizer adn metrics
 print(f'Loading models, optimizer and metrics ...')
-model_1 = GPT_v2_6_RoPE_RMSNorm_SwiGLU_QKNorm(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs_1)
+model_1 = GPT_v2_7_RoPE_RMSNorm_SwiGLU_QKNorm(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs_1)
 
 # print model size
 num_params = sum(x.size for x in jax.tree.leaves(nnx.state(model_1, nnx.Param)))
@@ -304,9 +304,9 @@ def loss_fun(model, input_batch, target_batch):
 @nnx.jit(donate_argnums=(0, 1, 2))
 def train_step(model: GPT_v2_1, optimizer: nnx.Optimizer, metrics: nnx.MultiMetric, input_batch, target_batch):
     grad_fun = nnx.value_and_grad(loss_fun, has_aux=True) # https://flax.readthedocs.io/en/stable/api_reference/flax.nnx/transforms.html#flax.nnx.value_and_grad
-    (loss, (perplexity, num_tokens)), grad = grad_fun(model, input_batch, target_batch)
+    (loss, (perplexity, num_tokens)), grads = grad_fun(model, input_batch, target_batch)
     metrics.update(loss = loss, perplexity = perplexity, labels = target_batch) # https://flax.readthedocs.io/en/stable/api_reference/flax.nnx/training/metrics.html
-    optimizer.update(model, grad) # https://flax.readthedocs.io/en/stable/api_reference/flax.nnx/training/optimizer.html
+    optimizer.update(model, grads) # https://flax.readthedocs.io/en/stable/api_reference/flax.nnx/training/optimizer.html
     return loss, perplexity, num_tokens
 
 @nnx.jit

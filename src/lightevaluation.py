@@ -21,7 +21,11 @@ class JaxEvalModel(LightevalModel):
     def __init__(self, model, tokenizer_path, maxlen, name="jax_gpt"):
         super().__init__()
         self.model, self.maxlen = model, maxlen
-        self.tok = Tokenizer.from_file(str(tokenizer_path))  # own copy: training's tokenizer has padding/truncation on
+        # self.tok = Tokenizer.from_file(str(tokenizer_path))  # own copy: training's tokenizer has padding/truncation on
+        if hasattr(tokenizer_path, "encode"):
+            self.tok = tokenizer_path
+        else:
+            self.tok = Tokenizer.from_file(str(tokenizer_path))
         self.bos, self.eos = self.tok.token_to_id("<|startoftext|>"), self.tok.token_to_id("<|endoftext|>")
         self.config, self._cache = ModelConfig(model_name=name), _NoCache()
 
@@ -73,3 +77,28 @@ class JaxEvalModel(LightevalModel):
                 text = text.split(s)[0]
             out.append(ModelResponse(text=[text], output_tokens=[gen]))
         return out
+
+class _Encoded:
+    def __init__(self, ids):
+        self.ids = ids
+
+class ByteTokenizer:
+    def __init__(self, bos_id = 256, eos_id = 257):
+        self.bos_id = bos_id
+        self.eos_id = eos_id
+    
+    def token_to_id(self, token: str):
+        if token == "<|startoftext|>":
+            return self.bos_id
+        if token == "<|endoftext|>":
+            return self.eos_id
+        return None
+    
+    def encode(self, text: str, add_special_tokens: bool = False):
+        ids = list(text.encode("utf-8"))
+        if add_special_tokens:
+            ids = [self.bos_id] + ids + [self.eos_id]
+        return _Encoded(ids)
+
+    def decode(self, ids):
+        return bytes(i for i in ids if 0 <= i < 256).decode("utf-8", errors = "replace")

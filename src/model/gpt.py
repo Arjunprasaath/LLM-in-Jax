@@ -4,7 +4,7 @@ import jax.numpy as jnp
 import flax.nnx as nnx
 
 from embedding.embedding import EmbeddingBlock, TokenEmbeddingBlock
-from attention.attention import PreNormAttentionBlock, RoPEAttentionBlock, RoPEAttentionRMSNormBlock, RoPEAttentionRMSNormSwiGLUBlock, RoPEAttentionRMSNormSwiGLUQKNormBlock
+from attention.attention import PreNormAttentionBlock, RoPEAttentionBlock, RoPEAttentionRMSNormBlock, RoPEAttentionRMSNormSwiGLUBlock, RoPEAttentionRMSNormSwiGLUQKNormBlock, RoPEAttentionRMSNormSwiGLULearnedQKNormBlock, MoERoPE
 
 # Base GPT functionalities
 class GPTBase(nnx.Module):
@@ -135,6 +135,51 @@ class GPT_v2_6_RoPE_RMSNorm_SwiGLU_QKNorm(GPTBase):
         self.embedding_block = TokenEmbeddingBlock(vocab_size = vocab_size, maxlen = maxlen, embed_dim = embed_dim, rngs = rngs, dtype = dtype)
         self.transformer_blocks = nnx.Sequential(
             *[RoPEAttentionRMSNormSwiGLUQKNormBlock(embed_dim = embed_dim, num_heads = num_heads, d_ff = d_ff, max_seq_len = maxlen, rngs = rngs, dtype = dtype)  for _ in range(num_transformer_blocks)]
+        )
+        self.output_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.output_layer = nnx.Linear(in_features = embed_dim, out_features = vocab_size, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+    
+    def __call__(self, inputs):
+        x = self.embedding_block(inputs)
+        x = self.transformer_blocks(x)
+        return self.output_layer(self.output_norm(x))
+
+# RoPE + RMSNorm + SwiGLU + QK Norms (learned)
+class GPT_v2_7_RoPE_RMSNorm_SwiGLU_QKNorm(GPTBase):
+    def __init__(self, vocab_size : int, maxlen : int, embed_dim: int, num_heads: int, d_ff: int, num_transformer_blocks: int, rngs: nnx.Rngs, dtype: jnp.dtype = jnp.bfloat16):
+        self.param_dtype = jnp.float32
+        self.embedding_block = TokenEmbeddingBlock(vocab_size = vocab_size, maxlen = maxlen, embed_dim = embed_dim, rngs = rngs, dtype = dtype)
+        self.transformer_blocks = nnx.Sequential(
+            *[RoPEAttentionRMSNormSwiGLULearnedQKNormBlock(embed_dim = embed_dim, num_heads = num_heads, d_ff = d_ff, max_seq_len = maxlen, rngs = rngs, dtype = dtype)  for _ in range(num_transformer_blocks)]
+        )
+        self.output_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.output_layer = nnx.Linear(in_features = embed_dim, out_features = vocab_size, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+    
+    def __call__(self, inputs):
+        x = self.embedding_block(inputs)
+        x = self.transformer_blocks(x)
+        return self.output_layer(self.output_norm(x))
+
+def moe_layer_mask(num_layers, layout, first_k_dense = 0, moe_every = 2):
+    if layout == "dense":
+        return [False] * num_layers
+    if layout == "all_moe":
+        return [True] * num_layers
+    if layout == "alternate":  # D M D M D M ...
+        return [i % 2 == 1 for i in range(num_layers)]
+    if layout == "first_k_dense": # D D D D M D M D ...
+        return [i >= first_k_dense and (i - first_k_dense) % moe_every == 0 for i in range(num_layers)]
+    if layout == "sandwich": # D M M M ... M D
+        return [0 < i < num_layers - 1 for i in range(num_layers)]
+
+# MoE + RoPE + RMSNorm + SwiGLU + QK Norms (learned)
+class GPT_v2_8_MoE(GPTBase):
+    def __init__(self, vocab_size : int, maxlen : int, embed_dim: int, num_heads: int, d_ff: int, expert_d_ff: int, num_transformer_blocks: int, moe_layout: str, first_k_dense: int, moe_every: int, num_experts: int, top_k: int, routed_scaling_factor: float, rngs: nnx.Rngs, dtype: jnp.dtype = jnp.bfloat16):
+        self.param_dtype = jnp.float32
+        self.embedding_block = TokenEmbeddingBlock(vocab_size = vocab_size, maxlen = maxlen, embed_dim = embed_dim, rngs = rngs, dtype = dtype)
+        use_moe = moe_layer_mask(num_transformer_blocks, moe_layout, first_k_dense, moe_every)
+        self.transformer_blocks = nnx.Sequential(
+            *[MoERoPE(embed_dim = embed_dim, num_heads = num_heads, d_ff = d_ff, max_seq_len = maxlen, expert_d_ff = expert_d_ff, use_moe = use_moe[layer_idx], num_experts = num_experts, top_k = top_k, routed_scaling_factor = routed_scaling_factor, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)  for layer_idx in range(num_transformer_blocks)]
         )
         self.output_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
         self.output_layer = nnx.Linear(in_features = embed_dim, out_features = vocab_size, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
