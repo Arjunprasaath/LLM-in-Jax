@@ -50,7 +50,12 @@ from lighteval.logging.evaluation_tracker import EvaluationTracker
 from lighteval.models.custom.custom_model import CustomModelConfig
 from lighteval.pipeline import Pipeline, PipelineParameters, ParallelismManager
 
-from model.gpt import GPT, GPT_v2_1, GPT_v2_2_RoPE, GPT_v2_3_RoPE_RMSNorm, GPT_v2_4_RoPE_RMSNorm_SwiGLU, GPT_v2_5_RoPE_RMSNorm_SwiGLU_Tied, GPT_v2_6_RoPE_RMSNorm_SwiGLU_QKNorm, GPT_v2_7_RoPE_RMSNorm_SwiGLU_QKNorm
+from model.gpt import (
+    GPT, GPT_v2_1, GPT_v2_2_RoPE, GPT_v2_3_RoPE_RMSNorm,
+    GPT_v2_4_RoPE_RMSNorm_SwiGLU, GPT_v2_5_RoPE_RMSNorm_SwiGLU_Tied,
+    GPT_v2_6_RoPE_RMSNorm_SwiGLU_QKNorm, GPT_v2_7_RoPE_RMSNorm_SwiGLU_QKNorm,
+    GPT_v2_9_RoPE_PeriNorm_SwiGLU_QKNorm,
+)
 from utils.scheduler import warmup_stable_decay_scheduler
 from utils.optimizer import muon_dims
 
@@ -168,7 +173,7 @@ test_pipeline_math = (
 
 # initializing  model,  optimizer adn metrics
 print(f'Loading models, optimizer and metrics ...')
-model_1 = GPT_v2_7_RoPE_RMSNorm_SwiGLU_QKNorm(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs_1)
+model_1 = GPT_v2_9_RoPE_PeriNorm_SwiGLU_QKNorm(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs_1)
 
 # print model size
 num_params = sum(x.size for x in jax.tree.leaves(nnx.state(model_1, nnx.Param)))
