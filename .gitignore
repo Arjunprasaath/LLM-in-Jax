@@ -226,7 +226,7 @@ __marimo__/
 *datasets/
 
 # logs
-*logs/
+logs_data/
 *old_runs/
 *logs_backup/
 
@@ -241,3 +241,6 @@ __marimo__/
 
 # Tokenizer
 *tokenizer_32k/
+
+# agent files
+*.agents/
