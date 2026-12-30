@@ -1,13 +1,14 @@
 # use this link: https://flax.readthedocs.io/en/stable/api_reference/flax.nnx/nn/attention.html#flax.nnx.MultiHeadAttention
 
 # imports
+import math
 import functools
 
 import jax
 import jax.numpy as jnp
 import flax.nnx as nnx
 
-from mlp.MoE import MoE_v2, MoE_v3
+from mlp.MoE import MoE_v2, MoE_v3, Expert_MoE
 
 def cudnn_causal_attention(query, key, value, **kwargs):
     rope = kwargs.pop("rope", None)
@@ -249,6 +250,49 @@ class MoERoPE(nnx.Module):
         ffn_output = self.ffn(ffn_inputs)
         return attention_residual + ffn_output
 
+class MoERoPE_SwiGLU(nnx.Module):
+    def __init__(self, embed_dim: int, num_heads: int, d_ff: int, max_seq_len: int, expert_d_ff: int, use_moe: bool, num_experts: int, top_k: int, routed_scaling_factor: int, rngs: nnx.Rngs, rate: float = 0.0, dtype: jnp.dtype = jnp.bfloat16, param_dtype: jnp.dtype = jnp.float32):
+        self.param_dtype = jnp.float32
+        self.num_heads = num_heads
+        self.head_dim = embed_dim // num_heads
+        self.rope = nnx.RoPE()
+        self.q_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.k_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.v_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.out_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.q_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = self.head_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.k_norm =  nnx.RMSNorm(epsilon = 1e-6, num_features = self.head_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.dropout1 = nnx.Dropout(rate = rate, rngs = rngs)
+        self.rms_norm1 =  nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        if use_moe:
+            # self.ffn = MoE_v2(embed_dim = embed_dim, expert_d_ff = expert_d_ff, num_experts = num_experts, top_k = top_k, routed_scaling_factor = routed_scaling_factor, rngs = rngs, dtype = dtype, param_dtype = param_dtype)
+            self.ffn = MoE_v3(embed_dim = embed_dim, expert_d_ff = expert_d_ff, num_experts = num_experts, top_k = top_k, routed_scaling_factor = routed_scaling_factor, rngs = rngs, dtype = dtype, param_dtype = param_dtype, expert_cls = Expert_MoE) # MoE with sparse routing and SwiGLU experts
+        else:
+            self.ffn = nnx.Sequential(
+                SwiGLU(embed_dim = embed_dim, d_ff = d_ff, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype),
+                nnx.Dropout(rate = rate, rngs = rngs),
+            )
+        self.rms_norm2 = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+    
+    def attention(self, inputs):
+        B, L, _ = inputs.shape
+        split_heads = lambda x: x.reshape(B, L, self.num_heads, self.head_dim) # (B, L, H, Hd)
+        q = self.q_norm(split_heads(self.q_proj(inputs)))
+        k = self.k_norm(split_heads(self.k_proj(inputs)))
+        v = split_heads(self.v_proj(inputs))
+        apply_rope = jax.vmap(self.rope, in_axes = -2, out_axes = -2)
+        q, k = apply_rope(q).astype(v.dtype), apply_rope(k).astype(v.dtype)
+        out = jax.nn.dot_product_attention(q, k, v, is_causal = True, implementation = "cudnn")
+        return self.out_proj(out.reshape(B, L, -1))
+
+    def __call__(self, inputs):
+        prenorm_inputs = self.rms_norm1(inputs)
+        attention_output = self.dropout1(self.attention(prenorm_inputs))
+        attention_residual = inputs + attention_output
+        ffn_inputs = self.rms_norm2(attention_residual)
+        ffn_output = self.ffn(ffn_inputs)
+        return attention_residual + ffn_output
+
 class RoPEAttentionPeriNormSwiGLULearnedQKNormBlock(nnx.Module):
     def __init__(self, embed_dim: int, num_heads: int, d_ff: int, max_seq_len: int, rngs: nnx.Rngs, rate: float = 0.0, dtype: jnp.dtype = jnp.bfloat16):
         self.param_dtype = jnp.float32
@@ -292,3 +336,174 @@ class RoPEAttentionPeriNormSwiGLULearnedQKNormBlock(nnx.Module):
         ffn_output = self.mlp(ffn_inputs)
         ffn_output = self.post_ffn_norm(ffn_output)
         return attention_residual + ffn_output
+
+class RoPEAttentionDepthScaledSwiGLULearnedQKNormBlock(nnx.Module):
+    def __init__(self, embed_dim: int, num_heads: int, d_ff: int, max_seq_len: int, layer_idx: int, rngs: nnx.Rngs, rate: float = 0.0, dtype: jnp.dtype = jnp.bfloat16):
+        self.layer_idx = layer_idx
+        self.param_dtype = jnp.float32
+        self.num_heads = num_heads
+        self.head_dim = embed_dim // num_heads
+        self.rope = nnx.RoPE()
+        self.q_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.k_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.v_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.out_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.q_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = self.head_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.k_norm =  nnx.RMSNorm(epsilon = 1e-6, num_features = self.head_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.dropout1 = nnx.Dropout(rate = rate, rngs = rngs)
+        self.mlp = nnx.Sequential(
+            SwiGLU(embed_dim = embed_dim, d_ff = d_ff, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype),
+            nnx.Dropout(rate = rate, rngs = rngs),
+        )
+        self.rms_norm1 =  nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.rms_norm2 = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+
+    def attention(self, inputs):
+        B, L, _ = inputs.shape
+        split_heads = lambda x: x.reshape(B, L, self.num_heads, self.head_dim) # (B, L, H, Hd)
+        q = self.q_norm(split_heads(self.q_proj(inputs)))
+        k = self.k_norm(split_heads(self.k_proj(inputs)))
+        v = split_heads(self.v_proj(inputs))
+        apply_rope = jax.vmap(self.rope, in_axes = -2, out_axes = -2)
+        q, k = apply_rope(q).astype(v.dtype), apply_rope(k).astype(v.dtype)
+        out = jax.nn.dot_product_attention(q, k, v, is_causal = True, implementation = "cudnn")
+        return self.out_proj(out.reshape(B, L, -1))
+
+    def __call__(self, inputs):
+        n_attn = 2 * self.layer_idx + 2
+        n_ffn = 2 * self.layer_idx + 3
+
+        prenorm_inputs = self.rms_norm1(inputs)
+        attention_output = self.dropout1(self.attention(prenorm_inputs))
+        attention_residual = math.sqrt((n_attn - 1) / n_attn) * inputs + attention_output / math.sqrt(n_attn)
+        
+        ffn_inputs = self.rms_norm2(attention_residual)
+        ffn_output = self.mlp(ffn_inputs)
+        return math.sqrt((n_ffn - 1) / n_ffn) * attention_residual + ffn_output / math.sqrt(n_ffn)
+
+class RoPEAttentionPeriNormDepthScaledSwiGLULearnedQKNormBlock(nnx.Module):
+    def __init__(self, embed_dim: int, num_heads: int, d_ff: int, max_seq_len: int, layer_idx: int, rngs: nnx.Rngs, rate: float = 0.0, dtype: jnp.dtype = jnp.bfloat16):
+        self.layer_idx = layer_idx
+        self.param_dtype = jnp.float32
+        self.num_heads = num_heads
+        self.head_dim = embed_dim // num_heads
+        self.rope = nnx.RoPE()
+        self.q_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.k_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.v_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.out_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.q_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = self.head_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.k_norm =  nnx.RMSNorm(epsilon = 1e-6, num_features = self.head_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.dropout1 = nnx.Dropout(rate = rate, rngs = rngs)
+        self.mlp = nnx.Sequential(
+            SwiGLU(embed_dim = embed_dim, d_ff = d_ff, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype),
+            nnx.Dropout(rate = rate, rngs = rngs),
+        )
+        self.post_attn_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.post_ffn_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.rms_norm1 =  nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.rms_norm2 = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+
+    def attention(self, inputs):
+        B, L, _ = inputs.shape
+        split_heads = lambda x: x.reshape(B, L, self.num_heads, self.head_dim) # (B, L, H, Hd)
+        q = self.q_norm(split_heads(self.q_proj(inputs)))
+        k = self.k_norm(split_heads(self.k_proj(inputs)))
+        v = split_heads(self.v_proj(inputs))
+        apply_rope = jax.vmap(self.rope, in_axes = -2, out_axes = -2)
+        q, k = apply_rope(q).astype(v.dtype), apply_rope(k).astype(v.dtype)
+        out = jax.nn.dot_product_attention(q, k, v, is_causal = True, implementation = "cudnn")
+        return self.out_proj(out.reshape(B, L, -1))
+
+    def __call__(self, inputs):
+        n_attn = 2 * self.layer_idx + 2
+        n_ffn = 2 * self.layer_idx + 3
+
+        prenorm_inputs = self.rms_norm1(inputs)
+        attention_output = self.post_attn_norm(self.dropout1(self.attention(prenorm_inputs)))
+        attention_residual = math.sqrt((n_attn - 1) / n_attn) * inputs + attention_output / math.sqrt(n_attn)
+        
+        ffn_inputs = self.rms_norm2(attention_residual)
+        ffn_output = self.post_ffn_norm(self.mlp(ffn_inputs))
+        return math.sqrt((n_ffn - 1) / n_ffn) * attention_residual + ffn_output / math.sqrt(n_ffn)
+
+class GQARoPEAttentionPeriNormDepthScaledSwiGLULearnedQKNormBlock(nnx.Module):
+    def __init__(self, embed_dim: int, num_heads: int, num_groups: int, d_ff: int, max_seq_len: int, layer_idx: int, rngs: nnx.Rngs, rate: float = 0.0, dtype: jnp.dtype = jnp.bfloat16):
+        self.layer_idx = layer_idx
+        self.param_dtype = jnp.float32
+        self.num_heads = num_heads
+        self.head_dim = embed_dim // num_heads
+        self.num_groups = num_groups
+        self.group_size = num_heads // num_groups
+        assert (num_heads % num_groups == 0), "num_q_heads must be divisible by num_kv_heads"
+        self.rope = nnx.RoPE()
+        self.q_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.k_proj = nnx.Linear(in_features = embed_dim, out_features = self.num_groups * self.head_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.v_proj = nnx.Linear(in_features = embed_dim, out_features = self.num_groups * self.head_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.out_proj = nnx.Linear(in_features = embed_dim, out_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.q_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = self.head_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.k_norm =  nnx.RMSNorm(epsilon = 1e-6, num_features = self.head_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.dropout1 = nnx.Dropout(rate = rate, rngs = rngs)
+        self.mlp = nnx.Sequential(
+            SwiGLU(embed_dim = embed_dim, d_ff = d_ff, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype),
+            nnx.Dropout(rate = rate, rngs = rngs),
+        )
+        self.post_attn_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.post_ffn_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.rms_norm1 =  nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.rms_norm2 = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+
+    def attention(self, inputs):
+        B, L, _ = inputs.shape
+        split_heads = lambda x: x.reshape(B, L, self.num_heads, self.head_dim) # (B, L, H, Hd)
+        split_kv = lambda x: x.reshape(B, L, self.num_groups, self.head_dim) # (B, L, G, Hd)
+        q = self.q_norm(split_heads(self.q_proj(inputs)))
+        k = self.k_norm(split_kv(self.k_proj(inputs)))
+        v = split_kv(self.v_proj(inputs))
+        apply_rope = jax.vmap(self.rope, in_axes = -2, out_axes = -2)
+        q, k = apply_rope(q).astype(v.dtype), apply_rope(k).astype(v.dtype)
+        out = jax.nn.dot_product_attention(q, k, v, is_causal = True, implementation = "cudnn")
+        return self.out_proj(out.reshape(B, L, -1))
+
+    def __call__(self, inputs):
+        n_attn = 2 * self.layer_idx + 2
+        n_ffn = 2 * self.layer_idx + 3
+
+        prenorm_inputs = self.rms_norm1(inputs)
+        attention_output = self.post_attn_norm(self.dropout1(self.attention(prenorm_inputs)))
+        attention_residual = math.sqrt((n_attn - 1) / n_attn) * inputs + attention_output / math.sqrt(n_attn)
+        
+        ffn_inputs = self.rms_norm2(attention_residual)
+        ffn_output = self.post_ffn_norm(self.mlp(ffn_inputs))
+        return math.sqrt((n_ffn - 1) / n_ffn) * attention_residual + ffn_output / math.sqrt(n_ffn)
+
+class MoERoPE_PeriNorm_SwiGLU(MoERoPE_SwiGLU):
+    def __init__(self, embed_dim: int, rngs: nnx.Rngs, rate: float = 0.0, dtype: jnp.dtype = jnp.bfloat16, **kwargs):
+        super().__init__(embed_dim = embed_dim, rngs = rngs, dtype = dtype, **kwargs)
+        self.post_attn_norm = nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+        self.post_ffn_norm =  nnx.RMSNorm(epsilon = 1e-6, num_features = embed_dim, rngs = rngs, dtype = dtype, param_dtype = self.param_dtype)
+
+    def __call__(self, inputs):
+        prenorm_inputs = self.rms_norm1(inputs)
+        attention_output = self.post_attn_norm(self.dropout1(self.attention(prenorm_inputs)))
+        attention_residual = inputs + attention_output
+        ffn_inputs = self.rms_norm2(attention_residual)
+        ffn_output = self.post_ffn_norm(self.ffn(ffn_inputs))
+        return attention_residual + ffn_output
+
+class MoERoPE_PeriNorm_DepthScaled_SwiGLU(MoERoPE_PeriNorm_SwiGLU):
+    def __init__(self, embed_dim: int, layer_idx: int,rngs: nnx.Rngs, rate: float = 0.0, dtype: jnp.dtype = jnp.bfloat16, **kwargs):
+        super().__init__(embed_dim = embed_dim, rngs = rngs, dtype = dtype, **kwargs)
+        self.layer_idx = layer_idx
+
+    def __call__(self, inputs):
+        n_attn = 2 * self.layer_idx + 2
+        n_ffn = 2 * self.layer_idx + 3
+
+        prenorm_inputs = self.rms_norm1(inputs)
+        attention_output = self.post_attn_norm(self.dropout1(self.attention(prenorm_inputs)))
+        attention_residual = math.sqrt((n_attn - 1) / n_attn) * inputs + attention_output / math.sqrt(n_attn)
+        
+        ffn_inputs = self.rms_norm2(attention_residual)
+        ffn_output = self.post_ffn_norm(self.ffn(ffn_inputs))
+        return math.sqrt((n_ffn - 1) / n_ffn) * attention_residual + ffn_output / math.sqrt(n_ffn)

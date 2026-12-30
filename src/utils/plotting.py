@@ -1,14 +1,15 @@
 import numpy as np
+import flax.nnx as nnx
 import matplotlib.pyplot as plt
 
 from mlp.MoE import MoE_v2, MoE_v3
 
 def get_moe_loads(model):
     loads = {}
-    for i, block in enumerate(model.transformer_blocks.layers):
-        if isinstance(block.ffn, MoE_v2) or isinstance(block.ffn, MoE_v3):
-            counts = np.array(block.ffn.expert_counts[...])
-            loads[i] = counts / counts.sum()
+    moe_layers = [module for _, module in nnx.iter_modules(model) if isinstance(module, (MoE_v2, MoE_v3))]
+    for i, moe in enumerate(moe_layers):
+        counts = np.array(moe.expert_counts[...])
+        loads[i] = counts / max(counts.sum(), 1)
     return loads
 
 def plot_moe_loads(loads, title):

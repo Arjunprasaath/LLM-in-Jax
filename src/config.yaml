@@ -1,5 +1,5 @@
 model_training_1:
-  version: "R3p_PeriNorm_RoPE_SwiGLU_LearnedQKNorm_Muon_lr8e-3"
+  version: "R3x_MoE(sandwich)_sparse_SwiGLUexpert_weightdecay_0.1_PeriNorm_DepthScaled_LearnedQKNorm_Muon_lr8e-3"
   init_seed: 1
   data_seed: 120
   grad_accum: 4
@@ -15,6 +15,7 @@ model_training_1:
   batch_size: 64
   vocab_size: 32000
   num_heads: 8
+  num_groups: 4
   num_transformer_blocks: 16
   maxlen: 1024
   embed_dim: 512
@@ -29,7 +30,13 @@ MoE:
   layout: "sandwich"
   first_k_dense: 4
   moe_every: 2
-  expert_d_ff: 1024
+  expert_d_ff: 704 # 2/3 for SwiGLU ( multiple of 64) or 1024
+
+Looped:
+  num_prelude_blocks: 2
+  num_core_blocks: 6
+  num_coda_blocks: 2
+  num_loops: 3
 
 HNet:
   version: "R4d_HNet_v2_RoPE_RMSNorm_SwiGLU_QKNorm_Muon_lr4e-3"

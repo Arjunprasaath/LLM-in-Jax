@@ -159,8 +159,9 @@ checkpointer = orbax.PyTreeCheckpointer()
 checkpoint_path = Path(__file__).resolve().parent / "checkpoints" / f"checkpoint_{batch_size}_{version}"
 
 if resume:
-    load_checkpoint_path = checkpoint_path
-    if load_checkpoint_path.exists():
+    step_dirs = sorted(checkpoint_path.glob("step_*"), key = lambda p: int(p.name.split("_")[1]))
+    load_checkpoint_path = step_dirs[-1] if step_dirs else checkpoint_path
+    if (load_checkpoint_path / "_METADATA").exists():
         # Restore Model and Optimizer
         abstract_state = nnx.state((model, optimizer))
         restored_state = checkpointer.restore(load_checkpoint_path, args=orbax.args.PyTreeRestore(item=abstract_state))
@@ -183,7 +184,7 @@ else:
     print(f"Fresh run starting with step: {step}")
 
 
-train_metrics = nnx.MultiMetric(loss = nnx.metrics.Average("loss"), perplexity = nnx.metrics.Average("perplexity"))
+train_metrics = nnx.MultiMetric(loss = nnx.metrics.Average("loss"), perplexity = nnx.metrics.Average("perplexity"), grad_norm = nnx.metrics.Average("grad_norm"))
 eval_metrics = nnx.MultiMetric(loss = nnx.metrics.Average("loss"), perplexity = nnx.metrics.Average("perplexity"))
 
 history_path = checkpoint_path / "metric_history.json"
@@ -228,9 +229,10 @@ def loss_fun(model, input_batch, target_batch):
 def train_step(model: HNet, optimizer: nnx.Optimizer, metrics: nnx.MultiMetric, input_batch, target_batch):
     grad_fun = nnx.value_and_grad(loss_fun, has_aux = True)
     (total_loss, (ce_loss, perplexity, aux)), grads = grad_fun(model, input_batch, target_batch)
-    metrics.update(loss = ce_loss, perplexity = perplexity, labels = target_batch)
+    grad_norm = optax.global_norm(grads)
+    metrics.update(loss = ce_loss, perplexity = perplexity, grad_norm = grad_norm, labels = target_batch)
     optimizer.update(model, grads)
-    return total_loss, ce_loss, perplexity, aux
+    return total_loss, ce_loss, perplexity, aux, grad_norm
 
 @nnx.jit
 def eval_step(model: HNet, metrics: nnx.MultiMetric, input_batch, target_batch):
@@ -259,12 +261,18 @@ for batch in train_iterator:
     # if step % checkpoint_interval == 0:
     #     print(f"\n Data check step {step + 1}: {input_batch[0: ].tolist()}")
     
-    total_loss, ce_loss, perplexity, aux = train_step(model, optimizer, train_metrics, input_batch, target_batch)
+    total_loss, ce_loss, perplexity, aux, grad_norm = train_step(model, optimizer, train_metrics, input_batch, target_batch)
     total_tokens += tokens_per_step
     window_tokens += tokens_per_step
 
     if (step + 1) % training_interval == 0:
         loss_val = float(ce_loss)
+
+        mem = jax.devices()[0].memory_stats()
+        writer.add_scalar("memory/in_use_gb", mem["bytes_in_use"] / 1e9, step = step)
+        writer.add_scalar("memory/peak_gb", mem["peak_bytes_in_use"] / 1e9, step = step)
+        writer.add_scalar("memory/limit_gb", mem["bytes_limit"] / 1e9, step = step)
+
         elapsed = time.perf_counter() - window_start
         tokens_per_sec = window_tokens / elapsed
         gradient_step = int(optimizer.opt_state.gradient_step[...])
@@ -277,6 +285,7 @@ for batch in train_iterator:
         writer.add_scalar("train_1/perplexity", float(perplexity), step = step)
         writer.add_scalar("train_1/bpb", loss_val / math.log(2), step = step)
         writer.add_scalar("train_1/gradient_step", gradient_step, step = step)
+        writer.add_scalar("train_1/grad_norm", float(grad_norm), step = step)
         writer.add_scalar("train_1/lr", lr_now, step = step)
         
         writer.add_scalar("hnet/ratio_loss", float(aux["ratio_loss"]), step=step)
@@ -290,10 +299,11 @@ for batch in train_iterator:
         loss_vs_tokens.append((int(total_tokens), loss_val))
 
         for metric, value in train_metrics.compute().items():
-            metric_history[f"train_{metric}"].append(float(value))
+            metric_history.setdefault(f"train_{metric}", []).append(float(value))
         train_metrics.reset()
-        
+
         writer.add_scalar("train_1/loss_avg", metric_history["train_loss"][-1], step = step)
+        writer.add_scalar("train_1/grad_norm_avg", metric_history["train_grad_norm"][-1], step = step)
         print(
             f"\n Step {step + 1} | CE: {metric_history['train_loss'][-1]:.4f} | "
             f"PPL: {metric_history["train_perplexity"][-1]:.2f} | "
@@ -370,10 +380,11 @@ for batch in train_iterator:
     # checkpoint every inplace_checkpoint epochs or at the end of training
     if (step + 1) % checkpoint_interval == 0 or (step + 1) >= max_steps:
         state = nnx.state((model, optimizer))
-        checkpoint_path.parent.mkdir(parents = True, exist_ok = True)
-        checkpointer.save(checkpoint_path, args = orbax.args.PyTreeSave(state), force = True)
+        save_path = checkpoint_path / f"step_{step + 1}"
+        save_path.parent.mkdir(parents = True, exist_ok = True)
+        checkpointer.save(save_path, args = orbax.args.PyTreeSave(state), force = True)
 
-        with open(checkpoint_path / "iterator_state.json", "w") as f:
+        with open(save_path / "iterator_state.json", "w") as f:
             json.dump({"step": step + 1, "iter_state": train_iterator.get_state()}, f)
 
         with open (history_path, "w") as f:

@@ -40,7 +40,10 @@ start_prompt = ["<|startoftext|> once up on a time"]
 model = GPT(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs)
 
 # restore checkpoints
-checkpoint_path = (Path(__file__).resolve().parent / "checkpoints" / f"checkpoint_{batch_size}_{version}")
+run_path = (Path(__file__).resolve().parent / "checkpoints" / f"checkpoint_{batch_size}_{version}")
+step_dirs = sorted(run_path.glob("step_*"), key = lambda p: int(p.name.split("_")[1]))
+checkpoint_path = step_dirs[-1] if step_dirs else run_path # latest step_N, or the old flat layout
+print(f"Loading checkpoint from {checkpoint_path}")
 checkpointer = orbax.PyTreeCheckpointer()
 abstract_state = nnx.state((model, nnx.Optimizer(model, optax.adam(lr), wrt=nnx.Param)))
 restored_state = checkpointer.restore(checkpoint_path, args=orbax.args.PyTreeRestore(item=abstract_state))

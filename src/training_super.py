@@ -54,7 +54,8 @@ from model.gpt import (
     GPT, GPT_v2_1, GPT_v2_2_RoPE, GPT_v2_3_RoPE_RMSNorm,
     GPT_v2_4_RoPE_RMSNorm_SwiGLU, GPT_v2_5_RoPE_RMSNorm_SwiGLU_Tied,
     GPT_v2_6_RoPE_RMSNorm_SwiGLU_QKNorm, GPT_v2_7_RoPE_RMSNorm_SwiGLU_QKNorm,
-    GPT_v2_9_RoPE_PeriNorm_SwiGLU_QKNorm,
+    GPT_v2_9_RoPE_PeriNorm_SwiGLU_QKNorm, GPT_v2_10_RoPE_DepthScaled_SwiGLU_QKNorm,
+    GPT_v2_11_RoPE_PeriNorm_DepthScaled_SwiGLU_QKNorm, GPT_v2_12_GQA_RoPE_PeriNorm_DepthScaled_SwiGLU_QKNorm,
 )
 from utils.scheduler import warmup_stable_decay_scheduler
 from utils.optimizer import muon_dims
@@ -69,6 +70,7 @@ vocab_size = config["model_training_1"]["vocab_size"]
 embed_dim = config["model_training_1"]["embed_dim"]
 maxlen = config["model_training_1"]["maxlen"]
 num_heads = config["model_training_1"]["num_heads"]
+num_groups = config["model_training_1"]["num_groups"]
 d_ff = config["model_training_1"]["d_ff"]
 num_transformer_blocks = config["model_training_1"]["num_transformer_blocks"]
 
@@ -173,7 +175,7 @@ test_pipeline_math = (
 
 # initializing  model,  optimizer adn metrics
 print(f'Loading models, optimizer and metrics ...')
-model_1 = GPT_v2_9_RoPE_PeriNorm_SwiGLU_QKNorm(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs_1)
+model_1 = GPT_v2_7_RoPE_RMSNorm_SwiGLU_QKNorm(vocab_size, maxlen, embed_dim, num_heads, d_ff, num_transformer_blocks, rngs_1)
 
 # print model size
 num_params = sum(x.size for x in jax.tree.leaves(nnx.state(model_1, nnx.Param)))
@@ -192,18 +194,6 @@ scheduler = warmup_stable_decay_scheduler(
     decay_type = "linear",
 )
 
-# optimizer_1 = nnx.Optimizer(
-#     model_1, 
-#     optax.MultiSteps(
-#         optax.chain(
-#             optax.clip_by_global_norm(1.0),
-#             optax.adamw(scheduler),
-#             ),
-#         every_k_schedule = grad_accum
-#     ),
-#     wrt = nnx.Param,
-# )
-
 optimizer_1 = nnx.Optimizer(
     model_1, 
     optax.MultiSteps(
@@ -212,8 +202,8 @@ optimizer_1 = nnx.Optimizer(
             optax.contrib.muon(
                 learning_rate = scheduler,
                 consistent_rms = 0.2,
-                weight_decay = 1e-4,
-                adam_weight_decay = 1e-4,
+                weight_decay = 0.1,
+                adam_weight_decay = 0.1,
                 muon_weight_dimension_numbers = muon_dims,
             ),
         ),
@@ -227,8 +217,9 @@ checkpointer = orbax.PyTreeCheckpointer()
 checkpoint_path_1 = Path(__file__).resolve().parent / "checkpoints" / f"checkpoint_{batch_size}_{version}"
 
 if resume:
-    load_checkpoint_path = checkpoint_path_1
-    if load_checkpoint_path.exists():
+    step_dirs = sorted(checkpoint_path_1.glob("step_*"), key = lambda p: int(p.name.split("_")[1]))
+    load_checkpoint_path = step_dirs[-1] if step_dirs else checkpoint_path_1
+    if (load_checkpoint_path / "_METADATA").exists():
         # Restore Model and Optimizer
         abstract_state = nnx.state((model_1, optimizer_1))
         restored_state = checkpointer.restore(load_checkpoint_path, args=orbax.args.PyTreeRestore(item=abstract_state))
@@ -251,7 +242,7 @@ else:
     print(f"Fresh run starting with step: {step}")
 
 
-train_1_metrics = nnx.MultiMetric(loss = nnx.metrics.Average("loss"), perplexity = nnx.metrics.Average("perplexity"))
+train_1_metrics = nnx.MultiMetric(loss = nnx.metrics.Average("loss"), perplexity = nnx.metrics.Average("perplexity"), grad_norm = nnx.metrics.Average("grad_norm"))
 eval_1_metrics = nnx.MultiMetric(loss = nnx.metrics.Average("loss"), perplexity = nnx.metrics.Average("perplexity"))
 
 history_path = checkpoint_path_1 / "metric_history.json"
@@ -310,9 +301,10 @@ def loss_fun(model, input_batch, target_batch):
 def train_step(model: GPT_v2_1, optimizer: nnx.Optimizer, metrics: nnx.MultiMetric, input_batch, target_batch):
     grad_fun = nnx.value_and_grad(loss_fun, has_aux=True) # https://flax.readthedocs.io/en/stable/api_reference/flax.nnx/transforms.html#flax.nnx.value_and_grad
     (loss, (perplexity, num_tokens)), grads = grad_fun(model, input_batch, target_batch)
-    metrics.update(loss = loss, perplexity = perplexity, labels = target_batch) # https://flax.readthedocs.io/en/stable/api_reference/flax.nnx/training/metrics.html
+    grad_norm = optax.global_norm(grads)
+    metrics.update(loss = loss, perplexity = perplexity, grad_norm = grad_norm, labels = target_batch ) # https://flax.readthedocs.io/en/stable/api_reference/flax.nnx/training/metrics.html
     optimizer.update(model, grads) # https://flax.readthedocs.io/en/stable/api_reference/flax.nnx/training/optimizer.html
-    return loss, perplexity, num_tokens
+    return loss, perplexity, num_tokens, grad_norm
 
 @nnx.jit
 def eval_step(model: GPT_v2_1, metrics: nnx.MultiMetric, input_batch, target_batch, token_bytes):
@@ -342,13 +334,19 @@ for batch in train_iterator:
     if step % checkpoint_interval == 0:
         print(f"\n Data check step {step + 1}: {input_batch[0,:8].tolist()}")
 
-    loss_1, perplexity_1, num_tokens_1 = train_step(model_1, optimizer_1, train_1_metrics, input_batch, target_batch)
+    loss_1, perplexity_1, num_tokens_1, grad_norm_1 = train_step(model_1, optimizer_1, train_1_metrics, input_batch, target_batch)
 
     total_tokens += tokens_per_step
     window_tokens += tokens_per_step
 
     if (step + 1) % training_interval == 0:
         loss_val = float(loss_1)
+        
+        mem = jax.devices()[0].memory_stats()
+        writer.add_scalar("memory/in_use_gb", mem["bytes_in_use"] / 1e9, step = step)
+        writer.add_scalar("memory/peak_gb", mem["peak_bytes_in_use"] / 1e9, step = step)
+        writer.add_scalar("memory/limit_gb", mem["bytes_limit"] / 1e9, step = step)
+
         elapsed = time.perf_counter() - window_start
         tokens_per_sec = window_tokens / elapsed
         gradient_step = int(optimizer_1.opt_state.gradient_step[...])
@@ -359,13 +357,15 @@ for batch in train_iterator:
         writer.add_scalar("train_1/loss", loss_val, step = step)
         writer.add_scalar("train_1/perplexity", float(perplexity_1), step = step)
         writer.add_scalar("train_1/gradient_step", gradient_step, step = step) # should always be = (step + 1) // grad_accum
+        writer.add_scalar("train_1/grad_norm", float(grad_norm_1), step = step)
         writer.add_scalar("train_1/lr", lr_now, step = step)
         loss_vs_tokens.append((int(total_tokens), loss_val))
 
         for metric, value in train_1_metrics.compute().items():
-            metric_history[f"train_1_{metric}"].append(float(value))
+            metric_history.setdefault(f"train_1_{metric}", []).append(float(value))
         train_1_metrics.reset()
         writer.add_scalar("train_1/loss_avg", metric_history["train_1_loss"][-1], step = step)
+        writer.add_scalar("train_1/grad_norm_avg", metric_history["train_1_grad_norm"][-1], step = step)
         print(f"\n Training Loss 1: {metric_history["train_1_loss"][-1]}, Perplexity 1: {metric_history["train_1_perplexity"][-1]}, Step {step + 1}")
         window_tokens = 0
         window_start = time.perf_counter()
@@ -439,10 +439,11 @@ for batch in train_iterator:
     # checkpoint every inplace_checkpoint epochs or at the end of training
     if (step + 1) % checkpoint_interval == 0 or (step + 1) >= max_steps:
         state = nnx.state((model_1, optimizer_1))
-        checkpoint_path_1.parent.mkdir(parents = True, exist_ok = True)
-        checkpointer.save(checkpoint_path_1, args = orbax.args.PyTreeSave(state), force = True)
+        save_path = checkpoint_path_1 / f"step_{step + 1}"
+        save_path.parent.mkdir(parents = True, exist_ok = True)
+        checkpointer.save(save_path, args = orbax.args.PyTreeSave(state), force = True)
 
-        with open(checkpoint_path_1 / "iterator_state.json", "w") as f:
+        with open(save_path / "iterator_state.json", "w") as f:
             json.dump({"step": step + 1, "iter_state": train_iterator.get_state()}, f)
 
         with open (history_path, "w") as f:

@@ -191,7 +191,7 @@ optimizer_1 = nnx.Optimizer(
             ), 
         ),
     wrt = nnx.Param,
-
+)
 # optimizer_2 = nnx.Optimizer(model_2, optax.adamw(lr), wrt = nnx.Param)
 
 train_1_metrics = nnx.MultiMetric(loss = nnx.metrics.Average("loss"), perplexity = nnx.metrics.Average("perplexity"))
@@ -300,6 +300,11 @@ for batch in train_iterator:
     # writer.add_scalar("train_2/perplexity", float(perplexity_2), step = step)
 
     if (step + 1) % training_interval == 0:
+        mem = jax.devices()[0].memory_stats()
+        writer.add_scalar("memory/in_use_gb", mem["bytes_in_use"] / 1e9, step = step)
+        writer.add_scalar("memory/peak_gb", mem["peak_bytes_in_use"] / 1e9, step = step)
+        writer.add_scalar("memory/limit_gb", mem["bytes_limit"] / 1e9, step = step)
+        
         for metric, value in train_1_metrics.compute().items():
             metric_history[f"train_1_{metric}"].append(float(value))
         train_1_metrics.reset()
