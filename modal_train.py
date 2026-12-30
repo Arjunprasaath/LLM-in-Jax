@@ -9,7 +9,6 @@ runs_vol = modal.Volume.from_name("llm-runs", create_if_missing = True)
 
 image = (
     modal.Image.debian_slim(python_version = "3.12").apt_install("git")
-    .uv_pip_install("torch==2.14.1", index_url = "https://download.pytorch.org/whl/cpu")
     .uv_pip_install(requirements = ["requirements.txt"])
     .env({"HF_HOME": "/data/hf_cache", "HF_XET_HIGH_PERFORMANCE": "1", "PYTHONUNBUFFERED": "1"})
 )
@@ -40,7 +39,7 @@ def fetch_data():
     snapshot_download(HF_DATA_REPO, repo_type = "dataset", local_dir = "/data")
     data_vol.commit()
 
-@app.function(gpu = GPU, cpu = 8, memory = 32768, timeout = 6 * 60 * 60, volume = {"/data": data_vol, "/runs": runs_vol},)
+@app.function(gpu = GPU, cpu = 8, memory = 32768, timeout = 6 * 60 * 60, volumes = {"/data": data_vol, "/runs": runs_vol},)
 def train(git_ref: str, overrides: dict, script: str = "training_moe.py"):
     import os, time, subprocess, yaml
     from pathlib import Path
@@ -49,13 +48,14 @@ def train(git_ref: str, overrides: dict, script: str = "training_moe.py"):
     repo = Path("/root/LLM-in-Jax")
     url = REPO_URL
     subprocess.run(["git", "init", "-q", str(repo)], check = True)
-    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "FETCH_HEAD"], check = True)
-    commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output = True, text = true).stdout.strip()
+    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "--depth", "1", url, git_ref], check = True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "FETCH_HEAD"], check = True)
+    commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output = True, text = True).stdout.strip()
     print(f"Running commit: {commit}")
 
     # point the paths the code expects
     src = repo / "src"
-    (repo / "data_bin").symlink_to("/data/data_bin")
+    (repo / "data_bin").symlink_to("/data")
     (repo / "final_tokenizer_32k").symlink_to("/data/final_tokenizer_32k")
     for d in ["checkpoints", "logs", "eval_results"]:
         Path("/runs", d).mkdir(parents = True, exist_ok = True)
@@ -73,7 +73,7 @@ def train(git_ref: str, overrides: dict, script: str = "training_moe.py"):
 
     # record what run
     ckpt_dir.mkdir(parents = True, exist_ok = True)
-    (ckpt_dir / f"run_info_{int(time.time())}.yaml").write_text(yaml.safe_dump({"commit": commit, "gpu": gpu, "config": cfg}, sort_keys = False))
+    (ckpt_dir / f"run_info_{int(time.time())}.yaml").write_text(yaml.safe_dump({"commit": commit, "gpu": GPU, "config": cfg}, sort_keys = False))
 
     # train
     try:
