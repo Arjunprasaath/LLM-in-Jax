@@ -7,8 +7,15 @@ GPU = "H100"
 data_vol = modal.Volume.from_name("llm-data", create_if_missing = True)
 runs_vol = modal.Volume.from_name("llm-runs", create_if_missing = True)
 
+fetch_image = (
+    modal.Image.debian_slim(python_version = "3.12")
+    .uv_pip_install("huggingface_hub==1.33.0", "hf-xet==1.6.0")
+    .env({"HF_XET_HIGH_PERFORMANCE": "1"})
+)
+
 image = (
     modal.Image.debian_slim(python_version = "3.12").apt_install("git")
+    .uv_pip_install("torch==2.14.1", index_url = "https://download.pytorch.org/whl/cpu")
     .uv_pip_install(requirements = ["requirements.txt"])
     .env({"HF_HOME": "/data/hf_cache", "HF_XET_HIGH_PERFORMANCE": "1", "PYTHONUNBUFFERED": "1"})
 )
@@ -33,7 +40,7 @@ SMOKE = {
     "lighteval_interval": 300
 }
 
-@app.function(volumes = {"/data": data_vol}, secrets = [modal.Secret.from_name("huggingface-secret")], cpu = 4, memory = 8192, timeout = 2 * 60 * 60)
+@app.function(image = fetch_image, volumes = {"/data": data_vol}, secrets = [modal.Secret.from_name("huggingface-secret")], cpu = 4, memory = 8192, timeout = 2 * 60 * 60)
 def fetch_data():
     from huggingface_hub import snapshot_download
     snapshot_download(HF_DATA_REPO, repo_type = "dataset", local_dir = "/data")
@@ -41,7 +48,7 @@ def fetch_data():
 
 @app.function(gpu = GPU, cpu = 8, memory = 32768, timeout = 6 * 60 * 60, volumes = {"/data": data_vol, "/runs": runs_vol},)
 def train(git_ref: str, overrides: dict, script: str = "training_moe.py"):
-    import os, time, subprocess, yaml
+    import os, time, subprocess, yaml, shutil
     from pathlib import Path
 
     # getting the code
@@ -59,6 +66,8 @@ def train(git_ref: str, overrides: dict, script: str = "training_moe.py"):
     (repo / "final_tokenizer_32k").symlink_to("/data/final_tokenizer_32k")
     for d in ["checkpoints", "logs", "eval_results"]:
         Path("/runs", d).mkdir(parents = True, exist_ok = True)
+        if (src / d).exists():
+            shutil.rmtree(src / d)
         (src / d).symlink_to(f"/runs/{d}")
     
     # apply overrides

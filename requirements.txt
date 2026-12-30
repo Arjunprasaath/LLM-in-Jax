@@ -1,4 +1,4 @@
---extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.14.1
 jax[cuda13]==0.12.1
 flax==0.12.12
 optax==0.2.8
