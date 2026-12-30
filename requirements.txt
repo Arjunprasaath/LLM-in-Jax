@@ -14,3 +14,4 @@ datasets==5.0.1
 lighteval==0.13.0
 huggingface_hub==1.33.0
 hf-xet==1.6.0
+xxhash==3.8.2
