@@ -1,0 +1,16 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+jax[cuda13]==0.12.1
+flax==0.12.12
+optax==0.2.8
+grain==0.2.18
+orbax-checkpoint==0.12.1
+numpy==2.5.0
+pyyaml==6.0.3
+matplotlib==3.11.0
+tensorboard==2.21.0
+torch==2.14.1+cpu
+tokenizers==0.23.2
+datasets==5.0.1
+lighteval==0.13.0
+huggingface_hub==1.33.0
+hf-xet==1.6.0

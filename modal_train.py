@@ -10,12 +10,7 @@ runs_vol = modal.Volume.from_name("llm-runs", create_if_missing = True)
 image = (
     modal.Image.debian_slim(python_version = "3.12").apt_install("git")
     .uv_pip_install("torch==2.14.1", index_url = "https://download.pytorch.org/whl/cpu")
-    .uv_pip_install(
-        "jax[cuda13]==0.12.1", "flax==0.12.12", "optax==0.2.8", "grain==0.2.18",
-        "orbax-checkpoint==0.12.1", "lighteval==0.13.0", "datasets==5.0.1",
-        "tokenizers==0.23.2", "tensorboard==2.21.0", "matplotlib==3.11.0",
-        "numpy==2.5.0", "pyyaml==6.0.3", "huggingface_hub==1.33.0", "hf-xet==1.6.0",
-    )
+    .uv_pip_install(requirements = ["requirements.txt"])
     .env({"HF_HOME": "/data/hf_cache", "HF_XET_HIGH_PERFORMANCE": "1", "PYTHONUNBUFFERED": "1"})
 )
 
