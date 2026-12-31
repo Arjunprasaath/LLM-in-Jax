@@ -173,7 +173,7 @@ scheduler = warmup_stable_decay_scheduler(
     stable_steps = stable_micro_steps // grad_accum,
     decay_steps = decay_micro_steps // grad_accum,
     end_value = lr / 100,
-    decay_type = "linear",
+    decay_type = "cosine",
 )
 
 optimizer_1 = nnx.Optimizer(

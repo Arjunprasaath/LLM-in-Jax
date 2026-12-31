@@ -22,16 +22,6 @@ image = (
 
 app = modal.App("llm-in-jax", image = image)
 
-R3Y = {
-    "model_training_1": {
-        "version": "R3y_MoE(sandwich)_sparse_SwiGLUexpert_16e_top4_weightdecay_0.1_PeriNorm_DepthScaled_LearnedQKNorm_Muon_lr8e-3"
-    },
-    "MoE": {
-        "num_experts": 16,
-        "top_k": 4,
-        "expert_d_ff": 352
-    },
-}
 SMOKE = {
     "max_steps": 300,
     "training_interval": 50,
@@ -39,6 +29,27 @@ SMOKE = {
     "checkpoint_interval": 300,
     "lighteval_interval": 300
 }
+MODEL_S = {   # 84M active / 175M total
+    "model_training_1": {"embed_dim": 512, "num_heads": 8, "num_transformer_blocks": 16, "d_ff": 1376},
+    "MoE": {"num_experts": 16, "top_k": 4, "expert_d_ff": 352, "layout": "sandwich", "first_k_dense": 4, "moe_every": 2},
+}
+
+R6S_LR = ["2e-3", "4e-3", "8e-3", "2e-2", "4e-2"]
+R6S_SCHEDULE = {
+    "max_steps": 25600,
+    "warmup_micro_steps": 1280,
+    "stable_micro_steps": 19200,
+    "decay_micro_steps": 5120,
+    "eval_interval": 1280,
+    "checkpoint_interval": 6400,
+    "lighteval_interval": 25600,
+}
+
+def make_overrides(base, extra):
+    out = {k: dict(v) for k, v in base.items()}
+    for section, values in extra.items():
+        out.setdefault(section, {}).update(values)
+    return out
 
 @app.function(image = fetch_image, volumes = {"/data": data_vol}, secrets = [modal.Secret.from_name("huggingface-secret")], cpu = 4, memory = 8192, timeout = 2 * 60 * 60)
 def fetch_data():
@@ -46,7 +57,7 @@ def fetch_data():
     snapshot_download(HF_DATA_REPO, repo_type = "dataset", local_dir = "/data")
     data_vol.commit()
 
-@app.function(gpu = GPU, cpu = 8, memory = 32768, timeout = 6 * 60 * 60, volumes = {"/data": data_vol, "/runs": runs_vol},)
+@app.function(gpu = GPU, cpu = 8, memory = 32768, timeout = 4 * 60 * 60, volumes = {"/data": data_vol, "/runs": runs_vol},)
 def train(git_ref: str, overrides: dict, script: str = "training_moe.py"):
     import os, time, subprocess, yaml, shutil
     from pathlib import Path
@@ -91,11 +102,24 @@ def train(git_ref: str, overrides: dict, script: str = "training_moe.py"):
         runs_vol.commit()
 
 @app.local_entrypoint()
-def main(git_ref: str = "main", smoke: bool = False):
-    overrides = {
-        k: dict(v) for k, v in R3Y.items()
-    }
+def main(git_ref: str = "main", experiment: str = "R6S", smoke: bool = False):
+    if experiment == "R6S":
+        runs = [{"model_training_1": {**R6S_SCHEDULE, "lr": lr, "version": f"R6S_84M_lr{lr}"}} for lr in R6S_LR]
+    else:
+        raise ValueError(f"unknown experiment: {experiment}")
+
+    overrides = [make_overrides(MODEL_S, r) for r in runs]
     if smoke:
-        overrides["model_training_1"].update(SMOKE)
-        overrides["model_training_1"]["version"] += "_smoke"
-    train.spawn(git_ref, overrides).get()
+        for o in overrides:
+            o["model_training_1"].update(SMOKE)
+            o["model_training_1"]["version"] += "_smoke"
+
+    calls = [train.spawn(git_ref, o) for o in overrides]
+    for o, c in zip(overrides, calls):
+        print(f"started {o['model_training_1']['version']}: {c.object_id}")
+    for o, c in zip(overrides, calls):
+        try:
+            c.get()
+            print(f"done: {o['model_training_1']['version']}")
+        except Exception as e:
+            print(f"FAILED: {o['model_training_1']['version']}: {e}")
