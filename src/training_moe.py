@@ -303,7 +303,7 @@ def eval_step(model: GPT_v2_1, metrics: nnx.MultiMetric, input_batch, target_bat
 tokens_per_step = batch_size * maxlen
 total_tokens = step * tokens_per_step
 window_tokens = 0
-num_eval_batches = 100
+num_eval_batches = 100 * 64 // batch_size
 loss_vs_tokens = []
 eval_dataset = {
     "web_wiki": list(islice(test_pipeline_web_wiki, num_eval_batches)),

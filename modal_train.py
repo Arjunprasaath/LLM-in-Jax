@@ -23,11 +23,11 @@ image = (
 app = modal.App("llm-in-jax", image = image)
 
 SMOKE = {
-    "max_steps": 200,
+    "max_steps": 100,
     "training_interval": 50,
-    "eval_interval": 200,
-    "checkpoint_interval": 200,
-    "lighteval_interval": 200
+    "eval_interval": 100,
+    "checkpoint_interval": 100,
+    "lighteval_interval": 100
 }
 
 R6S_LR = ["2e-3", "4e-3", "8e-3", "2e-2", "4e-2"]
@@ -60,6 +60,25 @@ R6M_SCHEDULE = {
     "lighteval_interval": 62720,
 }
 
+R6L_LR = ["6e-4", "1.1e-3", "2.2e-3"]
+MODEL_L = {   # 395M active / 1B total
+    "model_training_1": {"embed_dim": 1024, "num_heads": 16, "num_transformer_blocks": 26, "d_ff": 2752, "batch_size": 32, "grad_accum": 8},
+    "MoE": {"num_experts": 16, "top_k": 4, "expert_d_ff": 688, "layout": "sandwich", "first_k_dense": 4, "moe_every": 2, "bias_update_speed": 5e-4},
+}
+R6L_SCHEDULE = {
+    "max_steps": 240640,
+    "warmup_micro_steps": 12032,
+    "stable_micro_steps": 180480,
+    "decay_micro_steps": 48128,
+    "eval_interval": 2560,
+    "checkpoint_interval": 12800,
+    "lighteval_interval": 240640,
+}
+
+MODEL_1B = {   # 1B active / 2.7B total
+    "model_training_1": {"embed_dim": 1536, "num_heads": 24, "num_transformer_blocks": 32, "d_ff": 4096},
+    "MoE": {"num_experts": 16, "top_k": 4, "expert_d_ff": 1024, "layout": "sandwich", "first_k_dense": 4, "moe_every": 2},
+}
 
 def make_overrides(base, extra):
     out = {k: dict(v) for k, v in base.items()}
@@ -73,7 +92,7 @@ def fetch_data():
     snapshot_download(HF_DATA_REPO, repo_type = "dataset", local_dir = "/data")
     data_vol.commit()
 
-@app.function(gpu = GPU, cpu = 8, memory = 32768, timeout = 14 * 60 * 60, volumes = {"/data": data_vol, "/runs": runs_vol}, secrets = [modal.Secret.from_name("huggingface-secret")])
+@app.function(gpu = GPU, cpu = 8, memory = 32768, timeout = 24 * 60 * 60, volumes = {"/data": data_vol, "/runs": runs_vol}, secrets = [modal.Secret.from_name("huggingface-secret")])
 def train(git_ref: str, overrides: dict, script: str = "training_moe.py"):
     import os, time, subprocess, yaml, shutil
     from pathlib import Path
@@ -127,6 +146,11 @@ def main(git_ref: str = "main", experiment: str = "R6S", smoke: bool = False):
         runs = [{
             "model_training_1": {**R6M_SCHEDULE, "lr": lr, "version": f"R6M_205M_lr{lr}"}
         } for lr in R6M_LR]
+    elif experiment == "R6L":
+        model = MODEL_L
+        runs = [{
+            "model_training_1": {**R6L_SCHEDULE, "lr": lr, "version": f"R6L_395M_lr{lr}"}
+        } for lr in R6L_LR]
     else:
         raise ValueError(f"unknown experiment: {experiment}")
 
