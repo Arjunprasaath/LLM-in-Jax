@@ -19,7 +19,7 @@ all_lrs = set()
 for i, (run, color) in enumerate(RUNS.items()):
     # read the final value of TAG for each LR run
     points = []
-    for d in glob.glob(f"{LOG_DIR}/tensorboard_64_{run}_lr*"):
+    for d in glob.glob(f"{LOG_DIR}/tensorboard_*_{run}_lr*"):
         lr = float(d.split("_lr")[-1])
         ea = EventAccumulator(d, size_guidance = {"tensors": 0})
         ea.Reload()

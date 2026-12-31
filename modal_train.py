@@ -70,6 +70,7 @@ R6L_SCHEDULE = {
     "warmup_micro_steps": 12032,
     "stable_micro_steps": 180480,
     "decay_micro_steps": 48128,
+    "training_interval": 200,
     "eval_interval": 2560,
     "checkpoint_interval": 12800,
     "lighteval_interval": 240640,
