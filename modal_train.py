@@ -2,7 +2,7 @@ import modal
 
 REPO_URL = "https://github.com/Arjunprasaath/LLM-in-Jax"
 HF_DATA_REPO = "ArjunPrasaath/llm-in-jax-12-30-2026"
-GPU = "H100"
+GPU = "B200"
 
 data_vol = modal.Volume.from_name("llm-data", create_if_missing = True)
 runs_vol = modal.Volume.from_name("llm-runs", create_if_missing = True)
@@ -23,18 +23,18 @@ image = (
 app = modal.App("llm-in-jax", image = image)
 
 SMOKE = {
-    "max_steps": 300,
+    "max_steps": 200,
     "training_interval": 50,
     "eval_interval": 200,
-    "checkpoint_interval": 300,
-    "lighteval_interval": 300
+    "checkpoint_interval": 200,
+    "lighteval_interval": 200
 }
+
+R6S_LR = ["2e-3", "4e-3", "8e-3", "2e-2", "4e-2"]
 MODEL_S = {   # 84M active / 175M total
     "model_training_1": {"embed_dim": 512, "num_heads": 8, "num_transformer_blocks": 16, "d_ff": 1376},
     "MoE": {"num_experts": 16, "top_k": 4, "expert_d_ff": 352, "layout": "sandwich", "first_k_dense": 4, "moe_every": 2},
 }
-
-R6S_LR = ["2e-3", "4e-3", "8e-3", "2e-2", "4e-2"]
 R6S_SCHEDULE = {
     "max_steps": 25600,
     "warmup_micro_steps": 1280,
@@ -44,6 +44,22 @@ R6S_SCHEDULE = {
     "checkpoint_interval": 6400,
     "lighteval_interval": 25600,
 }
+
+R6M_LR = ["1e-3", "2e-3", "4e-3"]
+MODEL_M = {   # 204M active / 489M total
+    "model_training_1": {"embed_dim": 768, "num_heads": 12, "num_transformer_blocks": 22, "d_ff": 2048},
+    "MoE": {"num_experts": 16, "top_k": 4, "expert_d_ff": 512, "layout": "sandwich", "first_k_dense": 4, "moe_every": 2},
+}
+R6M_SCHEDULE = {
+    "max_steps": 62720,
+    "warmup_micro_steps": 3136,
+    "stable_micro_steps": 47040,
+    "decay_micro_steps": 12544,
+    "eval_interval": 1280,
+    "checkpoint_interval": 6400,
+    "lighteval_interval": 62720,
+}
+
 
 def make_overrides(base, extra):
     out = {k: dict(v) for k, v in base.items()}
@@ -57,7 +73,7 @@ def fetch_data():
     snapshot_download(HF_DATA_REPO, repo_type = "dataset", local_dir = "/data")
     data_vol.commit()
 
-@app.function(gpu = GPU, cpu = 8, memory = 32768, timeout = 4 * 60 * 60, volumes = {"/data": data_vol, "/runs": runs_vol},)
+@app.function(gpu = GPU, cpu = 8, memory = 32768, timeout = 14 * 60 * 60, volumes = {"/data": data_vol, "/runs": runs_vol}, secrets = [modal.Secret.from_name("huggingface-secret")])
 def train(git_ref: str, overrides: dict, script: str = "training_moe.py"):
     import os, time, subprocess, yaml, shutil
     from pathlib import Path
@@ -104,15 +120,22 @@ def train(git_ref: str, overrides: dict, script: str = "training_moe.py"):
 @app.local_entrypoint()
 def main(git_ref: str = "main", experiment: str = "R6S", smoke: bool = False):
     if experiment == "R6S":
+        model = MODEL_S
         runs = [{"model_training_1": {**R6S_SCHEDULE, "lr": lr, "version": f"R6S_84M_lr{lr}"}} for lr in R6S_LR]
+    elif experiment == "R6M":
+        model = MODEL_M
+        runs = [{
+            "model_training_1": {**R6M_SCHEDULE, "lr": lr, "version": f"R6M_205M_lr{lr}"}
+        } for lr in R6M_LR]
     else:
         raise ValueError(f"unknown experiment: {experiment}")
 
-    overrides = [make_overrides(MODEL_S, r) for r in runs]
+    overrides = [make_overrides(model, r) for r in runs]
     if smoke:
+        overrides = overrides[:1]
         for o in overrides:
             o["model_training_1"].update(SMOKE)
-            o["model_training_1"]["version"] += "_smoke"
+            o["model_training_1"]["version"] += f"_smoke{GPU}"
 
     calls = [train.spawn(git_ref, o) for o in overrides]
     for o, c in zip(overrides, calls):
